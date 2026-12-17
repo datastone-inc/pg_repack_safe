@@ -1,0 +1,170 @@
+Parsed test spec with 3 sessions
+
+starting permutation: t1_begin t2_begin t2_insert t2_commit p_repack t1_read t1_insert t1_commit p_check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insert: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step p_repack: REPACK (CONCURRENTLY) a;
+step t1_read: SELECT count(*) AS a FROM a;
+ERROR:  cannot read table "a" with this snapshot
+step t1_insert: INSERT INTO b VALUES (1);
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+step t1_commit: COMMIT;
+step p_check: SELECT (SELECT count(*) FROM a WHERE id = 1) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insert t2_commit t1_read t1_insert t1_commit p_check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insert: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step t1_read: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_insert: INSERT INTO b VALUES (1);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step p_check: SELECT (SELECT count(*) FROM a WHERE id = 1) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t1_begin t2_begin t2_insert t2_commit p_plain t1_read t1_insert t1_commit p_check
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t2_insert: INSERT INTO a VALUES (1);
+step t2_commit: COMMIT;
+step p_plain: REPACK a;
+step t1_read: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_insert: INSERT INTO b VALUES (1);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t1_commit: COMMIT;
+step p_check: SELECT (SELECT count(*) FROM a WHERE id = 1) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+1|0
+(1 row)
+
+
+starting permutation: t2_begin t1_begin t1_read t1_insert t1_commit p_repack t2_insert t2_commit p_check
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t1_read: SELECT count(*) AS a FROM a;
+a
+-
+0
+(1 row)
+
+step t1_insert: INSERT INTO b VALUES (1);
+step t1_commit: COMMIT;
+step p_repack: REPACK (CONCURRENTLY) a;
+step t2_insert: INSERT INTO a VALUES (1);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t2_commit: COMMIT;
+step p_check: SELECT (SELECT count(*) FROM a WHERE id = 1) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+0|1
+(1 row)
+
+
+starting permutation: p_fill t2_begin t1_begin t1_index t1_readkey t1_insert t1_commit p_locks p_repack p_locks t2_insert t2_commit p_check
+step p_fill: INSERT INTO a SELECT g FROM generate_series(1001, 3000) g;
+step t2_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t1_begin: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) AS b FROM b;
+b
+-
+0
+(1 row)
+
+step t1_index: SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off;
+step t1_readkey: SELECT count(*) AS a FROM a WHERE id = 1;
+a
+-
+0
+(1 row)
+
+step t1_insert: INSERT INTO b VALUES (1);
+step t1_commit: COMMIT;
+step p_locks: SELECT relation::regclass, locktype FROM pg_locks WHERE mode = 'SIReadLock' AND relation IN ('a'::regclass, 'a_pkey'::regclass) ORDER BY 1, 2;
+relation|locktype
+--------+--------
+a_pkey  |page    
+(1 row)
+
+step p_repack: REPACK (CONCURRENTLY) a;
+step p_locks: SELECT relation::regclass, locktype FROM pg_locks WHERE mode = 'SIReadLock' AND relation IN ('a'::regclass, 'a_pkey'::regclass) ORDER BY 1, 2;
+relation|locktype
+--------+--------
+a       |relation
+(1 row)
+
+step t2_insert: INSERT INTO a VALUES (1);
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step t2_commit: COMMIT;
+step p_check: SELECT (SELECT count(*) FROM a WHERE id = 1) AS a, (SELECT count(*) FROM b) AS b;
+a|b
+-+-
+0|1
+(1 row)
+

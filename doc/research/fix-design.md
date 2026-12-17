@@ -98,8 +98,14 @@ and no conflict cancels it, so it silently misses them (research question
   Guarded: `t/007_standby_reader.pl`, `t/017_standby_record_cleanup.pl`.
 - Swap-time lock upgrade (`repack.c (rebuild_relation_finish_concurrent)`): readers
   queue behind it and are victims if their snapshot predates the commit. [R]
-- Serializable: predicate locks promoted at swap (`repack.c
-  (rebuild_relation_finish_concurrent)`); no extra hazard seen. [V]
+- Serializable: the copy replaces the inserting transaction's XID, so a read
+  of the repacked table with an older snapshot misses the read/write conflict
+  with that transaction (`heapam.c (HeapCheckForSerializableConflictOut)`),
+  and a write skew can commit even where the rows read are correct for the
+  snapshot (BUG #20055). The guard refuses that read. The other direction, a
+  write after the repack to a table read before it, is safe: predicate locks
+  are promoted at swap (`repack.c (rebuild_relation_finish_concurrent)`). [R]
+  `specs/repack_concurrently_serializable.spec`.
 - TOAST re-toasted with new value OIDs (`repack.c (copy_table_data)`); open risk is a
   detoast-later pointer held across a procedure COMMIT. [I, low]
 - Rejected targets: catalogs, user_catalog_table, TOAST, unlogged/temp,
@@ -284,11 +290,16 @@ nothing remains to test visibility against.
 
 **Accepted spurious error.** A table that has pages but no row visible to S
 (only deleted rows dead to everyone, or only rows inserted after S) still
-errors, although stock returns a correct empty result. Removing the
-"only newer rows" half would need the oldest inserting XID of the old heap,
-which costs a second full scan per REPACK (no hook inside the copy) and stops
-working once any row is frozen. Rows deleted after S are a real wrong result
-and must error.
+errors, although stock returns an empty result that is correct for S. For
+rows inserted after S the error is spurious only below `SERIALIZABLE`. Under
+`SERIALIZABLE` stock misses the read/write conflict with the inserting
+transaction, whose XID the copy replaced, and can commit a write skew
+([BUG #20055](https://www.postgresql.org/message-id/20055-741c92db1cae5055%40postgresql.org);
+`specs/repack_concurrently_serializable.spec`), so an exemption for such
+tables must not apply there. Removing the "only newer rows" half would need
+the oldest inserting XID of the old heap, which costs a second full scan per
+REPACK (no hook inside the copy) and stops working once any row is frozen.
+Rows deleted after S are a real wrong result and must error.
 
 **Relations the plan does not read (developer decision, 2026-11-23).** In
 ExecutorStart the reader checks the range-table relations the executor has
