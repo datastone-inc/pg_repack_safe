@@ -19,6 +19,7 @@ REGRESS_OPTS = --temp-instance=./tmp_check_regress \
 # Concurrency cases: specs/*.spec, expected/*.out. They run on a temporary
 # instance set up like the REGRESS one (test/temp_instance.conf).
 ISOLATION = repack_concurrently_snapshot repack_concurrently_cursor \
+            repack_concurrently_serializable \
             reader_guard_edges reader_cache precheck stock_rewrites \
             copy_attach_race record_prune unread_relations
 ISOLATION_OPTS = --temp-instance=./tmp_check_iso \

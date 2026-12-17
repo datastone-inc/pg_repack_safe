@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The release archive leaves out the instructions for coding agents
   (`AGENTS.md`, `CLAUDE.md`, `.claude/`), and PGXN no longer lists
   `doc/research/` among the extension's documentation.
+- `doc/limits.md` says that the error on a table whose only rows were
+  inserted after the snapshot is needed under `SERIALIZABLE`: stock
+  PostgreSQL 19 can commit a write skew there (BUG #20055). The guard
+  already prevented it; an isolation test now covers it.
 
 ## [1.0.0] - 2026-11-24
 

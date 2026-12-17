@@ -14,7 +14,14 @@ it cannot tell whether this one would. Each case below is an error a retry
 in a new transaction gets past, and each says why the guard cannot tell.
 
 - **A table whose only rows were inserted after the snapshot**, and that is
-  then repacked: stock PostgreSQL returns a correct empty result. The
+  then repacked: stock PostgreSQL returns an empty result, which is correct
+  for the snapshot. Under `SERIALIZABLE` the error is still needed: the
+  repacked rows carry the REPACK's transaction ID, so stock PostgreSQL misses
+  the read/write conflict with the transaction that inserted them and can let
+  both commit where no serial order allows it
+  ([BUG #20055](https://www.postgresql.org/message-id/20055-741c92db1cae5055%40postgresql.org);
+  `specs/repack_concurrently_serializable.spec`).
+  Under `REPEATABLE READ` the guard cannot tell that the result is right: the
   record says only that the table was rewritten after the snapshot, not
   whether any of its rows were visible to it, and the old storage that
   could answer is gone after the swap. A table whose rows were all deleted
