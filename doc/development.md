@@ -72,6 +72,14 @@ also makes it the one test of what stock PostgreSQL 19 does in these cases.
 - PostgreSQL 19 from the apt.postgresql.org packages, built with gcc on
   x86_64 and arm64, with `make WERROR=1`, then `make installcheck`.
 
+`.github/workflows/images.yml` builds the CloudNativePG extension image
+(`packaging/cnpg/Dockerfile`) and runs `packaging/cnpg/test/e2e.sh` on a
+kind cluster, for a pull request that changes `packaging/` and for each
+`v*` tag; for a tag, and when run by hand with a tag, it also pushes the
+image to `ghcr.io/datastone-inc/pg_repack_safe` for `amd64` and `arm64`.
+`packaging/cnpg/test/check-doc.sh`, which `ci.yml` runs, fails when a
+manifest in `doc/kubernetes.md` differs from the file `e2e.sh` deploys.
+
 Weekly, and on request, it also builds the tip of PostgreSQL's
 `REL_19_STABLE` branch from source with clang, assertions and injection
 points, and runs the suites against it. The extension relies on server
@@ -178,7 +186,11 @@ git tag -s v1.0.0 -m 'pg_repack_safe 1.0.0'
 make dist                # pg_repack_safe-1.0.0.zip, from the committed tree
 ```
 
-and upload the archive to PGXN. A released install script
+and upload the archive to PGXN. Pushing the tag builds, tests and
+publishes the CloudNativePG image (`images.yml`), tagged
+`<version>-19-<distro>` and `<major>.<minor>-19-<distro>`; a manifest
+in `doc/kubernetes.md` that names the old version is then updated, with
+its file under `packaging/cnpg/`. A released install script
 (`pg_repack_safe--1.0.sql`) is never edited: a change to the SQL objects
 goes into the next extension version's script and its upgrade script.
 
@@ -203,6 +215,8 @@ does not. Everything longer is in `doc/`:
   and what is lost when a requirement is not met;
 - `standbys.md`: recovery conflicts on standbys without
   `hot_standby_feedback`;
+- `kubernetes.md`: CloudNativePG, the Zalando operator and managed
+  services, with the manifests under `packaging/cnpg/`;
 - `removal.md`: removing the extension without exposing a snapshot;
 - `research/`: the notes and history the design came from.
 

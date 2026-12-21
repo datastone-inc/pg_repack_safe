@@ -23,7 +23,8 @@ named:
   queries ([Configuring the Servers](#configuring-the-servers)).
 
 What is lost when one of them is not met is in
-[limits.md](limits.md#if-the-requirements-are-not-met).
+[limits.md](limits.md#if-the-requirements-are-not-met). On Kubernetes, the
+image and the manifests that meet them are in [kubernetes.md](kubernetes.md).
 
 ## Building from Source
 

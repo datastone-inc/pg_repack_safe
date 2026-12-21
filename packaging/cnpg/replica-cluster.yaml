@@ -1,0 +1,47 @@
+# Copyright (c) 2026 dataStone Inc.
+# SPDX-License-Identifier: MIT
+#
+# A replica cluster of pg19 (cluster.yaml), copied with pg_basebackup and
+# kept up to date by streaming. It replays every REPACK (CONCURRENTLY) the
+# source runs, so it lists the extension too. doc/kubernetes.md shows this
+# file; packaging/cnpg/test/e2e.sh deploys it.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg19-replica
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:19-minimal-trixie
+  postgresql:
+    parameters:
+      hot_standby_feedback: "on"
+    shared_preload_libraries:
+      - pg_repack_safe
+    extensions:
+      - name: pg_repack_safe
+        image:
+          reference: ghcr.io/datastone-inc/pg_repack_safe:1.0.0-19-trixie
+  bootstrap:
+    pg_basebackup:
+      source: pg19
+  replica:
+    enabled: true
+    source: pg19
+  externalClusters:
+    - name: pg19
+      connectionParameters:
+        host: pg19-rw
+        user: streaming_replica
+        dbname: postgres
+        sslmode: verify-full
+      sslKey:
+        name: pg19-replication
+        key: tls.key
+      sslCert:
+        name: pg19-replication
+        key: tls.crt
+      sslRootCert:
+        name: pg19-ca
+        key: ca.crt
+  storage:
+    size: 1Gi

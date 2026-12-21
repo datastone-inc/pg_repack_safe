@@ -1,0 +1,39 @@
+# Copyright (c) 2026 dataStone Inc.
+# SPDX-License-Identifier: MIT
+#
+# A CloudNativePG cluster with pg_repack_safe: a primary and a replica, both
+# preloading the library, the replica with hot_standby_feedback on
+# (doc/installation.md, Configuring the Servers), and the extension created
+# in the database app.
+# doc/kubernetes.md shows this file; packaging/cnpg/test/e2e.sh deploys it.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg19
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:19-minimal-trixie
+  postgresql:
+    parameters:
+      hot_standby_feedback: "on"
+    shared_preload_libraries:
+      - pg_repack_safe
+    extensions:
+      - name: pg_repack_safe
+        image:
+          reference: ghcr.io/datastone-inc/pg_repack_safe:1.0.0-19-trixie
+  storage:
+    size: 1Gi
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: pg19-app
+spec:
+  cluster:
+    name: pg19
+  name: app
+  owner: app
+  extensions:
+    - name: pg_repack_safe
+      ensure: present

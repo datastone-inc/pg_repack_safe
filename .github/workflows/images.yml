@@ -1,0 +1,140 @@
+# Copyright (c) 2026 dataStone Inc.
+# SPDX-License-Identifier: MIT
+#
+# Build the CloudNativePG extension image (packaging/cnpg/Dockerfile) for
+# PostgreSQL 19 on Debian trixie and bookworm, x86_64 and arm64, and test
+# each build on a kind cluster (packaging/cnpg/test/e2e.sh).
+#
+# - pull request or push that changes packaging/ or the C source: build and
+#   test only;
+# - v* tag, or run by hand with a tag: build, test and push to
+#   ghcr.io/datastone-inc/pg_repack_safe as <version>-19-<distro> and
+#   <major>.<minor>-19-<distro>, one manifest for both architectures.
+
+name: Images
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths: ['packaging/**', 'src/**', 'pg_repack_safe*', 'Makefile',
+            '.github/workflows/images.yml']
+  pull_request:
+    paths: ['packaging/**', 'src/**', 'pg_repack_safe*', 'Makefile',
+            '.github/workflows/images.yml']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish, such as v1.0.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: true
+
+env:
+  REPOSITORY: ghcr.io/datastone-inc/pg_repack_safe
+  KIND_VERSION: v0.33.0
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+
+jobs:
+  build:
+    name: PG 19, ${{ matrix.distro }}, ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [trixie, bookworm]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      # The Dockerfile and the tests come from the commit that runs this
+      # workflow, the extension from the tag: a release made before
+      # packaging/ existed is built the same way as a new one.
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          path: source
+
+      # A tag names the version the library carries.
+      - name: Version
+        id: version
+        run: |
+          version=$(sed -n \
+              's/^#define PG_REPACK_SAFE_VERSION "\(.*\)"/\1/p' \
+              source/src/pg_repack_safe.c)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tag="${{ inputs.tag || github.ref_name }}"
+          if [ "$PUBLISH" = true ] && [ "$tag" != "v$version" ]
+          then
+            echo "tag $tag does not match the library's version $version"
+            exit 1
+          fi
+
+      - name: Install kind
+        run: |
+          curl -sSLo kind \
+              "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-${{ matrix.arch }}"
+          curl -sSL \
+              "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-${{ matrix.arch }}.sha256sum" \
+              | awk '{print $1 "  kind"}' | sha256sum -c
+          sudo install kind /usr/local/bin/kind
+
+      - name: Build and test
+        env:
+          DISTRO: ${{ matrix.distro }}
+          SOURCE: source
+        run: packaging/cnpg/test/e2e.sh
+
+      - name: Push the architecture's image
+        if: env.PUBLISH == 'true'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | \
+              docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          target="$REPOSITORY:${{ steps.version.outputs.version }}-19-${{ matrix.distro }}-${{ matrix.arch }}"
+          docker tag "$REPOSITORY:e2e-19-${{ matrix.distro }}" "$target"
+          docker push "$target"
+
+  publish:
+    name: Publish ${{ matrix.distro }}
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        distro: [trixie, bookworm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          path: source
+
+      - name: One manifest for both architectures
+        run: |
+          version=$(sed -n \
+              's/^#define PG_REPACK_SAFE_VERSION "\(.*\)"/\1/p' \
+              source/src/pg_repack_safe.c)
+          minor=${version%.*}
+          echo "${{ secrets.GITHUB_TOKEN }}" | \
+              docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          base="$REPOSITORY:$version-19-${{ matrix.distro }}"
+          docker buildx imagetools create \
+              -t "$base" \
+              -t "$REPOSITORY:$minor-19-${{ matrix.distro }}" \
+              "$base-amd64" "$base-arm64"
+          docker buildx imagetools inspect "$base"
