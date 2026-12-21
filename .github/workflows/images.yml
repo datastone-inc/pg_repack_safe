@@ -1,0 +1,222 @@
+# Copyright (c) 2026 dataStone Inc.
+# SPDX-License-Identifier: MIT
+#
+# Build the CloudNativePG extension image (packaging/cnpg/Dockerfile) for
+# PostgreSQL 19 on Debian trixie and bookworm, x86_64 and arm64, and test
+# each build on a kind cluster (packaging/cnpg/test/e2e.sh).
+#
+# - pull request or push that changes packaging/ or the C source: build and
+#   test only;
+# - v* tag, or run by hand from main with a tag: build, test and push to
+#   ghcr.io/datastone-inc/pg_repack_safe as <version>-19-<distro> and
+#   <major>.<minor>-19-<distro>, one manifest for both architectures;
+# - run by hand from another branch with a tag: build and test only. The
+#   Dockerfile and the tests come from the branch the run starts on, and
+#   only main's publish;
+# - weekly: test the published image that packaging/cnpg/cluster.yaml
+#   names, as it is, on the PostgreSQL image of the day. The library in a
+#   published image stays the one compiled on its release day, while the
+#   tag of the PostgreSQL image moves to each new minor release. Nothing
+#   is built or pushed.
+#
+# A published <version>-19-<distro> is never replaced: publishing it again
+# fails. <major>.<minor>-19-<distro> moves only to the highest release tag
+# of that minor.
+
+name: Images
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    paths: ['packaging/**', 'src/**', 'pg_repack_safe*', 'Makefile',
+            '.github/workflows/images.yml']
+  pull_request:
+    paths: ['packaging/**', 'src/**', 'pg_repack_safe*', 'Makefile',
+            '.github/workflows/images.yml']
+  schedule:
+    - cron: '43 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build, and to publish when run from main, such as v1.0.0'
+        required: true
+
+permissions:
+  contents: read
+
+# One run at a time for a tag, whether the tag was pushed or named in a run
+# by hand: two runs side by side could each push one architecture of the
+# same image. A run for a tag or by hand is never cancelled, since it may
+# be between the pushes of the two distros. The weekly run has a group of
+# its own, so it and a push to main do not cancel each other.
+concurrency:
+  group: images-${{ github.event_name == 'schedule' && 'schedule' || inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch' }}
+
+env:
+  REPOSITORY: ghcr.io/datastone-inc/pg_repack_safe
+  KIND_VERSION: v0.33.0
+  PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+
+jobs:
+  build:
+    name: PG 19, ${{ matrix.distro }}, ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [trixie, bookworm]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            kindSha256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            kindSha256: 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+    steps:
+      # The Dockerfile and the tests come from the commit that runs this
+      # workflow, the extension from the tag: a release made before
+      # packaging/ existed is built the same way as a new one. Neither
+      # checkout leaves the job's token in .git/config for the build and
+      # the test to read.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          path: source
+          persist-credentials: false
+
+      # A tag names the version the library carries. The tag or branch
+      # name reaches the script as a variable: it is text a pusher chose.
+      - name: Version
+        id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version=$(sed -n \
+              's/^#define PG_REPACK_SAFE_VERSION "\(.*\)"/\1/p' \
+              source/src/pg_repack_safe.c)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$PUBLISH" = true ] && [ "$TAG" != "v$version" ]
+          then
+            echo "tag $TAG does not match the library's version $version"
+            exit 1
+          fi
+          # Stops before the build when the image is public and already
+          # there. The publish job's check, made with the job's login, is
+          # the one that keeps a published image from being replaced.
+          base="$REPOSITORY:$version-19-${{ matrix.distro }}"
+          if [ "$PUBLISH" = true ] &&
+            docker manifest inspect "$base" > /dev/null 2>&1
+          then
+            echo "$base is already published, and a published image is never replaced"
+            exit 1
+          fi
+
+      # matrix.kindSha256 is the SHA-256 of KIND_VERSION's binary for the
+      # architecture, and changes with KIND_VERSION.
+      - name: Install kind
+        run: |
+          curl -sSfLo kind \
+              "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-${{ matrix.arch }}"
+          echo "${{ matrix.kindSha256 }}  kind" | sha256sum -c
+          sudo install kind /usr/local/bin/kind
+
+      # The weekly run tests the image the manifest names, for the
+      # distro; every other run leaves IMAGE unset and builds from source.
+      - name: Published image
+        if: github.event_name == 'schedule'
+        run: |
+          reference=$(sed -n 's/^ *reference: *//p' \
+              packaging/cnpg/cluster.yaml)
+          case $reference in
+            "$REPOSITORY":*-19-trixie)
+              ;;
+            *)
+              echo "cluster.yaml names no trixie image: $reference"
+              exit 1
+              ;;
+          esac
+          echo "IMAGE=${reference%-trixie}-${{ matrix.distro }}" \
+              >> "$GITHUB_ENV"
+
+      - name: Build and test
+        env:
+          DISTRO: ${{ matrix.distro }}
+          SOURCE: source
+        run: packaging/cnpg/test/e2e.sh
+
+      - name: Push the architecture's image
+        if: env.PUBLISH == 'true'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | \
+              docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          target="$REPOSITORY:${{ steps.version.outputs.version }}-19-${{ matrix.distro }}-${{ matrix.arch }}"
+          docker tag "$REPOSITORY:e2e-19-${{ matrix.distro }}" "$target"
+          docker push "$target"
+
+  publish:
+    name: Publish ${{ matrix.distro }}
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        distro: [trixie, bookworm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          path: source
+          persist-credentials: false
+          # All tags: the step below compares the version with them.
+          fetch-depth: 0
+
+      - name: One manifest for both architectures
+        run: |
+          version=$(sed -n \
+              's/^#define PG_REPACK_SAFE_VERSION "\(.*\)"/\1/p' \
+              source/src/pg_repack_safe.c)
+          minor=${version%.*}
+          echo "${{ secrets.GITHUB_TOKEN }}" | \
+              docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          base="$REPOSITORY:$version-19-${{ matrix.distro }}"
+          # The registry answers "manifest unknown" for a tag that does
+          # not exist. Any other answer leaves it unknown whether the
+          # image is published, and nothing is pushed.
+          if answer=$(docker manifest inspect "$base" 2>&1)
+          then
+            echo "$base is already published, and a published image is never replaced"
+            exit 1
+          fi
+          case $answer in
+            *"manifest unknown"*)
+              ;;
+            *)
+              echo "cannot tell whether $base is published: $answer"
+              exit 1
+              ;;
+          esac
+          tags=(-t "$base")
+          latest=$(git -C source tag -l "v$minor.*" |
+              grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+          if [ "$latest" = "v$version" ]
+          then
+            tags+=(-t "$REPOSITORY:$minor-19-${{ matrix.distro }}")
+          else
+            echo "$minor-19-${{ matrix.distro }} stays on $latest"
+          fi
+          docker buildx imagetools create "${tags[@]}" \
+              "$base-amd64" "$base-arm64"
+          docker buildx imagetools inspect "$base"

@@ -111,7 +111,9 @@ table's rows missing. With the extension it fails and is run again.
 [doc/installation.md](doc/installation.md) has the requirements in full,
 the settings, `pg_upgrade`, logical replication and other extensions. In
 short: on the primary and on every standby, build and install, add the
-library to `shared_preload_libraries`, and restart (standbys first):
+library to `shared_preload_libraries`, and restart (standbys first).
+On CloudNativePG, the Zalando operator, or a managed service, see
+[doc/kubernetes.md](doc/kubernetes.md) instead.
 
 ```bash
 make
@@ -308,6 +310,7 @@ comparison are in [doc/research/history.md](doc/research/history.md).
 
 - [The problem in detail, and the demo](doc/problem.md)
 - [Installation, settings, upgrades, logical replication](doc/installation.md)
+- [CloudNativePG, the Zalando operator, managed services](doc/kubernetes.md)
 - [Design: why the guard is sound, and what it costs](doc/design.md)
 - [Limits: errors, known gaps, unmet requirements](doc/limits.md)
 - [Standby errors without `hot_standby_feedback`](doc/standbys.md)

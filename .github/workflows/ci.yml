@@ -4,8 +4,8 @@
 # Check the C formatting, build the extension and run its three test suites
 # (pg_regress, isolation, TAP) against PostgreSQL 19.
 #
-# - format: make check-format, with a pinned clang-format, and
-#   make check-version.
+# - format: make check-format, with a pinned clang-format,
+#   make check-version, and packaging/cnpg/test/check-doc.sh.
 # - packages: PostgreSQL 19 from apt.postgresql.org, built with gcc, on
 #   x86_64 and arm64, with warnings as errors (make WERROR=1).
 # - upstream: the tip of REL_19_STABLE built from source with clang,
@@ -50,6 +50,10 @@ jobs:
       # The library's version constant, META.json and the control file agree.
       - name: Check the version
         run: make check-version
+
+      # The manifests doc/kubernetes.md shows are the ones images.yml tests.
+      - name: Check the Kubernetes manifests in the docs
+        run: packaging/cnpg/test/check-doc.sh
 
   packages:
     if: github.event_name != 'schedule'

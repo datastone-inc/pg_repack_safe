@@ -15,10 +15,11 @@ CREATE EXTENSION pg_repack_safe;
 
 SELECT extname, extversion FROM pg_extension WHERE extname = 'pg_repack_safe';
 
--- README.md, Installation; doc/installation.md, Verifying the Installation
+-- README.md, Installation; doc/installation.md, Verifying the Installation;
+-- doc/kubernetes.md, Checking each instance
 SELECT repack_safe.status();
 
--- The same two sections: the library's version, which varies from release
+-- The same three sections: the library's version, which varies from release
 -- to release, so only its form is shown.
 SELECT module_name, version ~ '^[0-9]+\.[0-9]+\.[0-9]+$' AS has_version
 FROM pg_get_loaded_modules()

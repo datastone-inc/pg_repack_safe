@@ -96,7 +96,9 @@ clean-test-modules:
 # Release. The library's version is the constant in the C file, which
 # pg_get_loaded_modules() reports; META.json carries the same version for
 # PGXN, at the top and in its provides entry, and the control file's
-# default_version is its first two parts.
+# default_version is its first two parts. The CloudNativePG manifests name
+# the image of that version, and doc/kubernetes.md names the CloudNativePG
+# and kind releases that e2e.sh and images.yml test with.
 # check-version fails if they disagree. dist writes the PGXN archive of the
 # committed tree, so uncommitted changes are not in it.
 LIBRARY_VERSION = $(shell sed -n \
@@ -116,6 +118,20 @@ check-version:
 	    exit 1;; esac; \
 	    test -f "pg_repack_safe--$$v.sql" || \
 	    { echo "no install script for version $$v"; exit 1; }
+	@for f in packaging/cnpg/cluster.yaml \
+	    packaging/cnpg/replica-cluster.yaml; do \
+	    grep -q "reference: .*:$(LIBRARY_VERSION)-19-trixie$$" $$f || \
+	    { echo "$$f does not name the image of $(LIBRARY_VERSION)"; \
+	    exit 1; }; done
+	@cnpg=$$(sed -n 's/^cnpgVersion=$${CNPG_VERSION:-\(.*\)}$$/\1/p' \
+	    packaging/cnpg/test/e2e.sh); \
+	    kind=$$(sed -n 's/^  KIND_VERSION: v\(.*\)$$/\1/p' \
+	    .github/workflows/images.yml); \
+	    test -n "$$cnpg" && test -n "$$kind" && \
+	    grep -q "^It is tested with CloudNativePG $$cnpg on kind $$kind " \
+	    doc/kubernetes.md || \
+	    { echo "doc/kubernetes.md does not say it is tested with" \
+	    "CloudNativePG $$cnpg on kind $$kind"; exit 1; }
 	@echo "version $(LIBRARY_VERSION): consistent"
 dist: check-version
 	git archive --format zip \
