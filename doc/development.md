@@ -75,8 +75,16 @@ also makes it the one test of what stock PostgreSQL 19 does in these cases.
 `.github/workflows/images.yml` builds the CloudNativePG extension image
 (`packaging/cnpg/Dockerfile`) and runs `packaging/cnpg/test/e2e.sh` on a
 kind cluster, for a pull request that changes `packaging/` and for each
-`v*` tag; for a tag, and when run by hand with a tag, it also pushes the
-image to `ghcr.io/datastone-inc/pg_repack_safe` for `amd64` and `arm64`.
+`v*` tag; for a tag, and when run by hand from `main` with a tag, it also
+pushes the image to `ghcr.io/datastone-inc/pg_repack_safe` for `amd64` and
+`arm64`. Run by hand from another branch, it builds and tests the tag and
+pushes nothing. Once a week it runs `e2e.sh` on the published image that
+`packaging/cnpg/cluster.yaml` names, without building: that run fails
+when a PostgreSQL minor release breaks the library compiled on the
+release day.
+It fails instead of replacing a `<version>-19-<distro>` image that is
+already published, and moves `<major>.<minor>-19-<distro>` only to the
+highest release tag of that minor.
 `packaging/cnpg/test/check-doc.sh`, which `ci.yml` runs, fails when a
 manifest in `doc/kubernetes.md` differs from the file `e2e.sh` deploys.
 
@@ -157,8 +165,11 @@ make PG_CONFIG=/path/to/pg19/bin/pg_config install installcheck
 The library's version is `PG_REPACK_SAFE_VERSION` in
 `src/pg_repack_safe.c`, in semantic-versioning form. `META.json` carries
 the same version for PGXN, and the control file's `default_version` is its
-first two parts. `make check-version`, which CI runs, fails when the three
-disagree.
+first two parts. The manifests under `packaging/cnpg/`, which
+`doc/kubernetes.md` shows, name the image of that version.
+`make check-version`, which CI runs, fails when any of these disagree, and
+when the CloudNativePG and kind releases that `doc/kubernetes.md` says it
+is tested with are not the ones `e2e.sh` and `images.yml` use.
 
 - A release that changes only C code changes the third part (`1.0.1`). The
   extension's version stays `1.0`, and nobody runs `ALTER EXTENSION
@@ -178,7 +189,8 @@ disagree.
   that cannot keep this changes the first part.
 
 To release: move the `[Unreleased]` entries of `CHANGELOG.md` under the new
-version and date, set the three versions, commit, then
+version and date, set the three versions and the image in the two
+manifests and in `doc/kubernetes.md`, commit, then
 
 ```bash
 make check-version
@@ -188,9 +200,8 @@ make dist                # pg_repack_safe-1.0.0.zip, from the committed tree
 
 and upload the archive to PGXN. Pushing the tag builds, tests and
 publishes the CloudNativePG image (`images.yml`), tagged
-`<version>-19-<distro>` and `<major>.<minor>-19-<distro>`; a manifest
-in `doc/kubernetes.md` that names the old version is then updated, with
-its file under `packaging/cnpg/`. A released install script
+`<version>-19-<distro>` and `<major>.<minor>-19-<distro>`. Until that run
+ends, the manifests name an image that is not published yet. A released install script
 (`pg_repack_safe--1.0.sql`) is never edited: a change to the SQL objects
 goes into the next extension version's script and its upgrade script.
 

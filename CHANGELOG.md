@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An image of the extension for CloudNativePG's image volume extensions,
   `ghcr.io/datastone-inc/pg_repack_safe:<version>-19-<distro>`, for
-  Debian trixie and bookworm on `amd64` and `arm64`, and
+  Debian trixie and bookworm on `amd64` and `arm64`, labelled with the
+  PostgreSQL release it was compiled against, and
   `doc/kubernetes.md`: manifests for a cluster and a replica cluster, the
   check on each instance, and what is left on a managed service. The
   Zalando operator is not supported yet, since no Spilo image with

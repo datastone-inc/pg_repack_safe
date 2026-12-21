@@ -17,10 +17,16 @@ publishes that image:
 ghcr.io/datastone-inc/pg_repack_safe:<version>-19-<distro>
 ```
 
-`<version>` is the library's version (`1.0.0`) or its first two parts
-(`1.0`, the latest build of `1.0`); `<distro>` is the Debian release of the
+`<version>` is the library's version (`1.0.0`), an image that is never
+replaced once published, or its first two parts (`1.0`), which names the
+highest `1.0.x` release; `<distro>` is the Debian release of the
 PostgreSQL image, `trixie` or `bookworm`. The image holds the library, the
 control file, the install scripts and the licence, for `amd64` and `arm64`.
+Its label `ca.datastone.pg_repack_safe.postgresql.version` names the
+PostgreSQL release the library was compiled against. A published image
+keeps that library while the tag of the PostgreSQL image moves to each new
+minor release, so `images.yml` tests the published image this page names
+on the PostgreSQL image of the day, once a week.
 
 It needs:
 
@@ -78,8 +84,12 @@ spec:
   `pg_repack_safe` to any libraries already listed there.
 - `hot_standby_feedback` is the setting
   [installation.md](installation.md#configuring-the-servers) recommends on
-  every hot standby. CloudNativePG gives each replica a physical
-  replication slot.
+  every hot standby. CloudNativePG gives each replica of the cluster a
+  physical replication slot (`e2e.sh`, check 3). A replica cluster streams
+  without one (`pgbasebackup/cmd.go` in CloudNativePG 1.31.0 passes no slot
+  name to `UpdateReplicaConfiguration`), so its feedback holds the
+  primary's cleanup back only while it is connected
+  ([standbys.md](standbys.md)).
 - The `Database` resource creates the extension in `app`. A superuser can
   instead run `CREATE EXTENSION pg_repack_safe;` in each database.
 
@@ -111,8 +121,12 @@ WHERE module_name = 'pg_repack_safe';
 ### Clusters that replay this cluster's WAL
 
 Every server that replays WAL with a `REPACK (CONCURRENTLY)` in it must
-preload the library, or its replay stops with "resource manager with ID 149
-not registered" ([limits.md](limits.md#if-the-requirements-are-not-met)).
+preload the library. Without it, replay stops with "resource manager with
+ID 149 not registered" at the first `REPACK (CONCURRENTLY)` record it
+reaches. It reaches none when it starts from a checkpoint whose redo point
+lies between a repack's swap and its commit, and that server then runs
+without the guard and without an error
+([limits.md](limits.md#if-the-requirements-are-not-met)).
 In CloudNativePG that is each `Cluster` made from this one, which therefore
 lists the same `extensions` and `shared_preload_libraries`:
 
@@ -168,12 +182,66 @@ lists the same `extensions` and `shared_preload_libraries`:
   the WAL it replays holds a `REPACK (CONCURRENTLY)`.
 
 A replica cluster is tested (`e2e.sh`). `bootstrap.recovery` from a
-backup is not: CloudNativePG replays the WAL there in a job of its own, and
-whether that job mounts the extension image has not been checked. If it
-does not, the recovery stops at the first `REPACK (CONCURRENTLY)` record
-with the error above; it does not finish without the guard.
+backup is not tested. What follows is read from CloudNativePG's source at
+v1.31.0:
+
+- The recovery replays its WAL in an init container of the instance's own
+  pod (`AddBootstrapInitContainer` in `pkg/specs/pods.go`, and
+  `ConfigureInstanceAfterRestore` in `pkg/management/postgres/restore.go`,
+  which starts PostgreSQL and waits for the end of recovery).
+- That container mounts the extension images the `Cluster` lists
+  (`createInstanceInitContainer` in `pkg/specs/jobs.go`).
+- The configuration it replays with has the `Cluster`'s
+  `shared_preload_libraries`, and the `dynamic_library_path` of its
+  `extensions` (`createPostgresqlConfiguration` in
+  `pkg/management/postgres/configuration.go`).
+
+A `Cluster` that lists the extension and the library therefore replays
+with the library preloaded. One that lists neither stops at the first
+`REPACK (CONCURRENTLY)` record it replays, with the error above, and one
+that replays none, because of the redo point described above, finishes
+without the guard.
 <!-- TODO(dsharpe 2026-12-21): test bootstrap.recovery from a backup with
      WAL that holds a REPACK (CONCURRENTLY), in e2e.sh. -->
+
+### Upgrading the extension image
+
+A new build of the extension is a new `image.reference`. Change it in this
+order, the one [installation.md](installation.md#verifying-the-installation)
+gives for an upgrade and `e2e.sh` follows:
+
+1. on each `Cluster` that replays this cluster's WAL, such as
+   `pg19-replica`;
+2. on this cluster, where CloudNativePG restarts the replicas first and the
+   primary last;
+3. last, when the release brings a new extension version, the extension's
+   `version` in the `Database` resource, or `ALTER EXTENSION pg_repack_safe
+   UPDATE` in each database.
+
+CloudNativePG runs `ALTER EXTENSION ... UPDATE` only when the `Database`
+resource names a `version` that differs from the installed one
+(`updateDatabaseExtension` in
+`internal/management/controller/database_controller_sql.go`, v1.31.0). The
+manifest above names none, so the operator does not update the extension.
+A `version` set there is applied when the resource changes, whichever
+build the replicas and the replica clusters run.
+
+Nothing refuses another order. CloudNativePG orders the restarts within
+one `Cluster`, and the extension on a primary cannot see which build a
+cluster that replays its WAL runs. What another order leads to:
+
+- A cluster that replays this one's WAL with an older build of the same
+  major version (`1.x.y`) replays and checks reads as it did before, without
+  the fixes of the newer build. The WAL record's format does not change
+  within a major version ([development.md](development.md#releasing)), and
+  replaying it changes nothing (`pgRepackSafeRedo`).
+- A server that still runs the older build after the extension is updated
+  reads SQL objects of a later extension version, which a library does not
+  support. Where the update changed the definition of the record table,
+  that server refuses each read it checks and each `REPACK (CONCURRENTLY)`
+  with "cannot use the record table of extension"
+  (`checkRecordTableDefinition`). No test covers that refusal for a
+  changed definition.
 
 ## Zalando Postgres Operator (Spilo)
 
