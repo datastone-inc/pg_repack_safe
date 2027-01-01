@@ -168,10 +168,18 @@ complexity and committer time before the v19 freeze.
   expected for any rewrite; showed a duplicate-key error after seeing 0 rows,
   and noted STABLE/IMMUTABLE functions are affected under READ COMMITTED.
 
-**Doc inconsistency.** repack.sgml says "snapshot taken before repacking
-started"; mvcc.sgml says "before the command committed". This repo's
-`t/001_repack_pg_dump.pl` case 2 shows the mvcc.sgml wording is the accurate
-one.
+**Doc inconsistency.** In 19.0, repack.sgml says "snapshot taken before
+repacking started"; mvcc.sgml says "before the command committed". This
+repo's `t/001_repack_pg_dump.pl` case 2 shows the mvcc.sgml wording is the
+accurate one. [V] Corrected upstream on 2026-12-11 (Herrera; master
+ae32e8800e6, REL_19_STABLE d61e1390145, "Fix docs claim about REPACK's
+MVCC-unsafety"): repack.sgml now says "before the repacking transaction
+committed", mvcc.sgml gains a paragraph on REPACK's locks, and repack.sgml
+and config.sgml say that `max_repack_replication_slots = 0` prevents
+`CONCURRENTLY`. From the patches in
+<CAKFmFJ9ZHmOEN+wkPwUiP8nB6gppQAm9sGYMMfLw+21FvZ-+pw@mail.gmail.com>
+(commitfest 7739), whose pg_dump.sgml and REFRESH MATERIALIZED VIEW patches
+are not committed.
 
 ## 4. pg_repack and pg_squeeze have the same caveat
 
