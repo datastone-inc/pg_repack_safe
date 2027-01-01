@@ -24,6 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The release archive leaves out the instructions for coding agents
   (`AGENTS.md`, `CLAUDE.md`, `.claude/`), and PGXN no longer lists
   `doc/research/` among the extension's documentation.
+- `doc/problem.md`, "Which dumps are exposed", and the README say which
+  dumps lack a table's rows on stock PostgreSQL 19: a `pg_dump` that asks
+  for its lock on the table while `REPACK (CONCURRENTLY)` holds or waits
+  for its final lock, and a `pg_dump --snapshot` whose snapshot is older
+  than the repack's commit. A table the dump locked before that is dumped
+  with its rows. `TRUNCATE` and a rewriting `ALTER TABLE`, which the
+  extension does not guard, empty a dump the same way. Tests cover the
+  last two statements.
+- The quoted `REPACK` warning is marked as that of 19.0: PostgreSQL
+  corrected it for 19.1 to name snapshots taken before the repack commits.
 - `doc/limits.md` says that the error on a table whose only rows were
   inserted after the snapshot is needed under `SERIALIZABLE`: stock
   PostgreSQL 19 can commit a write skew there (BUG #20055). The guard

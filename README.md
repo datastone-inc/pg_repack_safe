@@ -26,7 +26,7 @@ pg_repack_safe turns each of these incorrect results into an error.
 ## The problem
 
 PostgreSQL 19's `REPACK (CONCURRENTLY)` rewrites a table without blocking
-reads or writes. Its reference page carries this warning, under
+reads or writes. In 19.0 its reference page carries this warning, under
 ["Notes on Concurrent Operation"](https://www.postgresql.org/docs/19/sql-repack.html#SQL-REPACK-NOTES-ON-CONCURRENTLY):
 
 > [!WARNING]
@@ -46,11 +46,16 @@ which exits with status 0 and a dump without the table's rows. So is
 logical replication's initial table copy, after which a subscriber never
 gets the table's existing rows.
 
-The reference page's warning says "before repacking started"; Section 13.6,
-which it links to, says "before the command committed", and that is the real
-window: it includes the whole repack and the wait for its final lock, which
-lasts as long as the longest transaction already reading the table. A dump
-that starts while `REPACK (CONCURRENTLY)` waits for its final lock:
+The 19.0 warning says "before repacking started"; Section 13.6, which it
+links to, says "before the command committed", and that is the real window.
+The warning is corrected on the `REL_19_STABLE` branch, for 19.1, to "before
+the repacking transaction committed"
+([d61e1390145](https://git.postgresql.org/gitweb/?p=postgresql.git;a=commit;h=d61e1390145)).
+The window includes the whole repack and the wait for its final lock, which
+lasts as long as the longest transaction already reading the table. A
+transaction that has already locked the table is not exposed: `REPACK`
+waits for it. A dump that starts while `REPACK (CONCURRENTLY)` waits for
+its final lock:
 
 ```text
      REPACK (CONCURRENTLY) orders       pg_dump
@@ -103,8 +108,14 @@ SELECT count(*) AS orders, sum(amount) AS revenue FROM orders;
 ```
 
 `pg_dump` is the case most likely to bite: on stock PostgreSQL 19 a dump
-that starts during a `REPACK (CONCURRENTLY)` exits with status 0 and the
-table's rows missing. With the extension it fails and is run again.
+that starts while a `REPACK (CONCURRENTLY)` holds or waits for its final
+lock exits with status 0 and the table's rows missing, and so does a dump
+with `--snapshot` whose snapshot is older than the repack's commit. With
+the extension it fails and is run again. A table that `pg_dump` has
+already locked when the repack asks for its final lock is dumped with its
+rows, and the repack waits. `pg_dump` does not lock its tables as soon as
+it starts, so no moment during a repack is a safe one to start a dump
+([doc/problem.md](doc/problem.md#which-dumps-are-exposed)).
 
 ## Installation
 
@@ -216,7 +227,13 @@ test pins the stock behaviour of each with the extension loaded:
 
 - **`TRUNCATE` and rewriting `ALTER TABLE`** (for example a column type
   change): a snapshot taken before them reads the table as empty. Upstream
-  documents both as not MVCC-safe (`specs/stock_rewrites.spec`).
+  documents both as not MVCC-safe (`specs/stock_rewrites.spec`). That
+  includes `pg_dump`: a dump that asks for its lock on a table while
+  either command holds its own, or a dump with `--snapshot` whose snapshot
+  is older than
+  the command's commit, exits with status 0 and no rows for that table
+  (`t/001_repack_pg_dump.pl`;
+  [doc/problem.md](doc/problem.md#which-dumps-are-exposed)).
 - **`REFRESH MATERIALIZED VIEW`** without `CONCURRENTLY`: a snapshot taken
   before it reads the view's *new* contents, because the refresh writes its
   rows frozen. Upstream does not document this. `REFRESH ... CONCURRENTLY`

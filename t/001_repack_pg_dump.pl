@@ -14,6 +14,9 @@
 # without the executor (copyto.c, DoCopyTo and CopyRelationTo), so these cases are
 # caught by the COPY check in the ProcessUtility hook. pg_dump prints only
 # the primary message, so the SQLSTATE is not pinned here.
+#
+# The cases marked "NOT GUARDED" pin what the extension leaves as it is: a
+# pg_dump behind TRUNCATE or a rewriting ALTER TABLE dumps no rows.
 
 use strict;
 use warnings FATAL => 'all';
@@ -40,12 +43,14 @@ $node->safe_psql('postgres', qq{
 my $repack_sql = 'REPACK (CONCURRENTLY) customers USING INDEX customers_pkey;';
 my $guard_error = qr/cannot read table "customers" with this snapshot/;
 
-# Number of data rows in a plain-format, data-only dump of customers.
+# Number of data rows of a table (customers unless named) in a plain-format,
+# data-only dump.
 sub dumpedRows
 {
-    my ($dump) = @_;
-    my ($copy) = $dump =~ /^COPY public\.customers .*? FROM stdin;\n(.*?)^\\\.$/ms;
-    die "no COPY block for customers in dump:\n$dump" unless defined $copy;
+    my ($dump, $table) = @_;
+    $table //= 'customers';
+    my ($copy) = $dump =~ /^COPY public\.$table .*? FROM stdin;\n(.*?)^\\\.$/ms;
+    die "no COPY block for $table in dump:\n$dump" unless defined $copy;
     my @lines = split /\n/, $copy;
     return scalar @lines;
 }
@@ -124,6 +129,120 @@ sub dumpArgs
         'GUARDED: concurrent: pg_dump reports the guard error');
 
     $repacker->quit;
+}
+
+# Case 3: a plain pg_dump that already holds its lock on customers when
+# REPACK (CONCURRENTLY) asks for ACCESS EXCLUSIVE. REPACK waits for the
+# dump, and the dump holds every row. pg_dump locks every table before it
+# dumps any data (pg_dump.c, getTables) and dumps dump_first before
+# customers, in name order. Nothing reads pg_dump's output while it dumps dump_first, which is
+# larger than the pipe and the socket buffers, so pg_dump stops there with
+# its backend waiting to send. A backend in that state does not absorb the
+# barrier with which the first logical slot enables logical decoding
+# (logicalctl.c, EnableLogicalDecoding), and REPACK would wait for it
+# before copying anything, so a slot that exists before the dump starts
+# keeps logical decoding enabled.
+{
+    $node->safe_psql('postgres', q{
+        CREATE TABLE dump_first (id int, filler text);
+        INSERT INTO dump_first
+            SELECT g, repeat('x', 200) FROM generate_series(1, 200000) g;
+        SELECT pg_create_logical_replication_slot('keep_logical', 'pgoutput');
+    });
+
+    my ($out, $err) = ('', '');
+    my $dump = IPC::Run::start([dumpArgs('--table=dump_first')],
+        '>', \$out, '2>', \$err);
+    $node->poll_query_until('postgres', q{
+        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                       WHERE wait_event = 'ClientWrite'
+                         AND query LIKE 'COPY public.dump_first %')
+    }) or die 'pg_dump did not stop while dumping dump_first';
+    is($node->safe_psql('postgres', q{
+            SELECT count(*) FROM pg_locks
+            WHERE relation = 'customers'::regclass
+              AND mode = 'AccessShareLock' AND granted}),
+        '1', 'lock held: pg_dump holds ACCESS SHARE on customers');
+
+    my $repacker = $node->background_psql('postgres');
+    $repacker->query_until(qr/repack_started/,
+        "\\echo repack_started\n$repack_sql\n");
+    waitForLockRequest($node, 'customers', 'AccessExclusiveLock');
+
+    $dump->finish;
+    is($dump->result(0), 0, 'lock held: pg_dump exits 0') or diag($err);
+    is(dumpedRows($out), $rows, 'lock held: the dump holds every row');
+
+    $node->poll_query_until('postgres', q{
+        SELECT NOT EXISTS (SELECT 1 FROM pg_locks
+                           WHERE relation = 'customers'::regclass
+                             AND mode = 'AccessExclusiveLock')
+    }) or die 'REPACK did not finish after the dump';
+    $repacker->quit;
+    $node->safe_psql('postgres', q{
+        SELECT pg_drop_replication_slot('keep_logical');
+        DROP TABLE dump_first;
+    });
+}
+
+# TRUNCATE and a rewriting ALTER TABLE are not guarded (README, "What
+# pg_repack_safe does not guarantee"). A plain pg_dump that starts while
+# either holds its ACCESS EXCLUSIVE lock queues behind it with a snapshot
+# already taken. When the command's transaction commits, pg_dump reads the
+# table with that snapshot: it exits 0 and the dump holds no rows, with the
+# extension loaded as without it. Each call runs one such command against a
+# table of its own and returns pg_dump's exit status, output and errors.
+sub dumpBehindWriter
+{
+    my ($table, $writerSql) = @_;
+
+    $node->safe_psql('postgres', qq{
+        CREATE TABLE $table (id int PRIMARY KEY);
+        INSERT INTO $table SELECT generate_series(1, $rows);
+    });
+
+    my $writer = $node->background_psql('postgres');
+    $writer->query_safe('BEGIN');
+    $writer->query_safe($writerSql);
+
+    my ($out, $err) = ('', '');
+    my $dump = IPC::Run::start(['pg_dump', '--data-only', "--table=$table",
+            '--dbname=' . $node->connstr('postgres')],
+        '>', \$out, '2>', \$err);
+    waitForLockRequest($node, $table, 'AccessShareLock');
+
+    $writer->query_safe('COMMIT');
+    $writer->quit;
+
+    $dump->finish;
+    return ($dump->result(0), $out, $err);
+}
+
+{
+    my ($status, $out, $err) = dumpBehindWriter('truncated', qq{
+        TRUNCATE truncated;
+        INSERT INTO truncated SELECT generate_series(1, $rows);
+    });
+    is($status, 0, 'NOT GUARDED: pg_dump behind TRUNCATE exits 0')
+        or diag($err);
+    is(dumpedRows($out, 'truncated'), 0,
+        'NOT GUARDED: pg_dump behind TRUNCATE dumps no rows');
+    is($node->safe_psql('postgres', 'SELECT count(*) FROM truncated'), $rows,
+        'NOT GUARDED: the truncated and refilled table holds every row');
+}
+
+{
+    my ($status, $out, $err) = dumpBehindWriter('altered', q{
+        ALTER TABLE altered
+            ADD COLUMN ts timestamptz DEFAULT clock_timestamp();
+    });
+    is($status, 0,
+        'NOT GUARDED: pg_dump behind a rewriting ALTER TABLE exits 0')
+        or diag($err);
+    is(dumpedRows($out, 'altered'), 0,
+        'NOT GUARDED: pg_dump behind a rewriting ALTER TABLE dumps no rows');
+    is($node->safe_psql('postgres', 'SELECT count(*) FROM altered'), $rows,
+        'NOT GUARDED: the altered table holds every row');
 }
 
 # A dump of the whole database leaves the records behind: their relation
